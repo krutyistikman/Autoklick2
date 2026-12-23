@@ -1,0 +1,363 @@
+name: Build AutoClicker
+on:
+  workflow_dispatch:
+  push:
+    paths: ['.github/workflows/2build.yml']
+
+jobs:
+  apk:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/setup-java@v4
+        with: { distribution: temurin, java-version: '17' }
+      - uses: gradle/actions/setup-gradle@v4
+        with: { gradle-version: '8.7' }
+      - name: Create project
+        run: |
+          mkdir -p app/src/main/java/ua/autoclicker/app app/src/main/assets app/src/main/res/xml app/src/main/res/values
+
+          cat > settings.gradle <<'EOF'
+          pluginManagement { repositories { google(); mavenCentral(); gradlePluginPortal() } }
+          dependencyResolutionManagement { repositories { google(); mavenCentral() } }
+          include ':app'
+          EOF
+
+          cat > app/build.gradle <<'EOF'
+          plugins { id 'com.android.application' version '8.5.2' }
+          android {
+              namespace 'ua.autoclicker.app'
+              compileSdk 34
+              defaultConfig { applicationId 'ua.autoclicker.app'; minSdk 24; targetSdk 34; versionCode 2; versionName '2' }
+          }
+          EOF
+
+          cat > app/src/main/AndroidManifest.xml <<'EOF'
+          <manifest xmlns:android="http://schemas.android.com/apk/res/android">
+            <application android:label="Автоклікер" android:theme="@android:style/Theme.Material.NoActionBar">
+              <activity android:name=".MainActivity" android:exported="true">
+                <intent-filter>
+                  <action android:name="android.intent.action.MAIN"/>
+                  <category android:name="android.intent.category.LAUNCHER"/>
+                </intent-filter>
+              </activity>
+              <service android:name=".ClickService" android:exported="true" android:label="Автоклікер"
+                  android:permission="android.permission.BIND_ACCESSIBILITY_SERVICE">
+                <intent-filter><action android:name="android.accessibilityservice.AccessibilityService"/></intent-filter>
+                <meta-data android:name="android.accessibilityservice" android:resource="@xml/service"/>
+              </service>
+            </application>
+          </manifest>
+          EOF
+
+          cat > app/src/main/res/values/strings.xml <<'EOF'
+          <resources><string name="about">Натискає у вибраних точках екрана</string></resources>
+          EOF
+
+          cat > app/src/main/res/xml/service.xml <<'EOF'
+          <accessibility-service xmlns:android="http://schemas.android.com/apk/res/android"
+              android:accessibilityFeedbackType="feedbackGeneric"
+              android:canPerformGestures="true"
+              android:description="@string/about"/>
+          EOF
+
+          cat > app/src/main/assets/index.html <<'EOF'
+          <!DOCTYPE html>
+          <html lang="uk"><head><meta charset="utf-8">
+          <meta name="viewport" content="width=device-width,initial-scale=1">
+          <style>
+          body{background:#111;color:#eee;font-family:sans-serif;text-align:center;padding:60px 24px}
+          button{background:#22c55e;border:0;border-radius:16px;color:#fff;font-size:24px;padding:18px 40px}
+          p{line-height:1.6;color:#aaa}
+          input{font-size:18px;padding:12px;width:90%;box-sizing:border-box;border-radius:10px;border:0;margin:24px 0 10px}
+          #list div{display:flex;gap:8px;margin-top:10px}
+          #list button{font-size:18px;padding:12px;background:#2563eb}
+          #list button:first-child{flex:1}
+          </style></head><body>
+          <h1>Автоклікер</h1>
+          <button onclick="App.start()">▶ Запустити</button>
+          <p>Перший раз відкриються налаштування. Увімкни «Автоклікер» у «Спеціальних можливостях», повернись і натисни «Запустити» ще раз.</p>
+          <input id="name" maxlength="40" placeholder="Назва розкладки"><br>
+          <button onclick="save()">💾 Зберегти розкладку</button>
+          <div id="list"></div>
+          <script>
+          function save(){var n=document.getElementById('name').value.trim();if(n)App.save(n);else alertText.textContent='Спочатку напиши назву';}
+          var alertText=document.createElement('p');document.body.appendChild(alertText);
+          function render(){
+            var list=document.getElementById('list');list.textContent='';
+            JSON.parse(App.list()).forEach(function(n){
+              var row=document.createElement('div');
+              var a=document.createElement('button');a.textContent=n;a.onclick=function(){App.apply(n)};
+              var d=document.createElement('button');d.textContent='🗑';d.onclick=function(){App.remove(n);render()};
+              row.append(a,d);list.append(row);
+            });
+          }
+          render();
+          </script>
+          </body></html>
+          EOF
+
+          cat > app/src/main/java/ua/autoclicker/app/MainActivity.java <<'EOF'
+          package ua.autoclicker.app;
+          import android.app.Activity;
+          import android.content.Intent;
+          import android.content.SharedPreferences;
+          import android.widget.Toast;
+          import org.json.JSONArray;
+          import android.os.Bundle;
+          import android.provider.Settings;
+          import android.webkit.JavascriptInterface;
+          import android.webkit.WebView;
+
+          public class MainActivity extends Activity {
+              WebView w;
+              SharedPreferences prefs() { return getSharedPreferences("layouts", 0); }
+              void say(String t) { Toast.makeText(this, t, Toast.LENGTH_SHORT).show(); }
+              @JavascriptInterface public String list() { return new JSONArray(prefs().getAll().keySet()).toString(); }
+              @JavascriptInterface public void remove(String name) { prefs().edit().remove(name).commit(); }
+              @JavascriptInterface public void save(String name) {
+                  runOnUiThread(() -> {
+                      String data = ClickService.self == null ? "" : ClickService.self.layout();
+                      if (data.isEmpty()) { say("Спочатку додай точки"); return; }
+                      prefs().edit().putString(name, data).commit();
+                      say("Збережено: " + name);
+                      w.evaluateJavascript("render()", null);
+                  });
+              }
+              @JavascriptInterface public void apply(String name) {
+                  runOnUiThread(() -> {
+                      if (ClickService.self == null) { start(); return; }
+                      ClickService.self.load(prefs().getString(name, ""));
+                      moveTaskToBack(true);
+                  });
+              }
+              @Override protected void onCreate(Bundle b) {
+                  super.onCreate(b);
+                  w = new WebView(this);
+                  w.getSettings().setJavaScriptEnabled(true);
+                  w.addJavascriptInterface(this, "App");
+                  w.loadUrl("file:///android_asset/index.html");
+                  setContentView(w);
+              }
+              @JavascriptInterface public void start() {
+                  runOnUiThread(() -> {
+                      if (ClickService.self == null) startActivity(new Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS));
+                      else { ClickService.self.show(); moveTaskToBack(true); }
+                  });
+              }
+          }
+          EOF
+
+          cat > app/src/main/java/ua/autoclicker/app/ClickService.java <<'EOF'
+          package ua.autoclicker.app;
+          import android.accessibilityservice.AccessibilityService;
+          import android.accessibilityservice.GestureDescription;
+          import android.content.Intent;
+          import android.graphics.*;
+          import android.graphics.drawable.GradientDrawable;
+          import android.os.*;
+          import android.view.*;
+          import android.view.accessibility.AccessibilityEvent;
+          import android.widget.*;
+          import java.util.*;
+
+          public class ClickService extends AccessibilityService {
+              static ClickService self;
+              class Dot { TextView v; WindowManager.LayoutParams p; long ms = 1000, next; }
+              final ArrayList<Dot> dots = new ArrayList<>();
+              final Handler h = new Handler(Looper.getMainLooper());
+              WindowManager wm;
+              LinearLayout panel, editor;
+              TextView play;
+              boolean running;
+
+              @Override protected void onServiceConnected() { self = this; wm = (WindowManager) getSystemService(WINDOW_SERVICE); }
+              @Override public boolean onUnbind(Intent i) { hide(); self = null; return false; }
+              @Override public void onAccessibilityEvent(AccessibilityEvent e) {}
+              @Override public void onInterrupt() {}
+
+              int dp(int v) { return (int) (v * getResources().getDisplayMetrics().density); }
+
+              WindowManager.LayoutParams params(int w, int hh) {
+                  WindowManager.LayoutParams p = new WindowManager.LayoutParams(w, hh,
+                      WindowManager.LayoutParams.TYPE_ACCESSIBILITY_OVERLAY,
+                      WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE | WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN
+                          | WindowManager.LayoutParams.FLAG_LAYOUT_NO_LIMITS, PixelFormat.TRANSLUCENT);
+                  p.gravity = Gravity.TOP | Gravity.LEFT;
+                  return p;
+              }
+
+              GradientDrawable bg(int color, int radius) {
+                  GradientDrawable g = new GradientDrawable();
+                  g.setColor(color); g.setCornerRadius(dp(radius)); g.setStroke(dp(2), Color.WHITE);
+                  return g;
+              }
+
+              TextView button(LinearLayout box, String text, int color, int size, Runnable r) {
+                  TextView t = new TextView(this);
+                  t.setText(text); t.setTextColor(color); t.setTextSize(size); t.setGravity(Gravity.CENTER);
+                  t.setOnClickListener(v -> r.run());
+                  box.addView(t, new LinearLayout.LayoutParams(dp(56), dp(56)));
+                  return t;
+              }
+
+              void show() {
+                  if (panel != null) return;
+                  panel = new LinearLayout(this);
+                  panel.setOrientation(LinearLayout.VERTICAL);
+                  panel.setBackground(bg(0xEE222222, 16));
+                  play = button(panel, "▶\uFE0E", Color.GREEN, 30, this::toggle);
+                  button(panel, "+", Color.WHITE, 34, this::addDot);
+                  button(panel, "−", Color.WHITE, 34, this::removeDot);
+                  button(panel, "✕", Color.RED, 24, this::hide);
+                  WindowManager.LayoutParams p = params(-2, -2);
+                  p.x = getResources().getDisplayMetrics().widthPixels - dp(60);
+                  p.y = dp(160);
+                  wm.addView(panel, p);
+              }
+
+              void hide() {
+                  stop(); closeEditor();
+                  for (Dot d : dots) wm.removeView(d.v);
+                  dots.clear();
+                  if (panel != null) wm.removeView(panel);
+                  panel = null;
+              }
+
+              void addDot() {
+                  if (running || dots.size() >= 20) return;
+                  final Dot d = new Dot();
+                  d.v = new TextView(this);
+                  d.v.setText(String.valueOf(dots.size() + 1));
+                  d.v.setTextColor(Color.WHITE); d.v.setTextSize(18); d.v.setGravity(Gravity.CENTER);
+                  d.v.setBackground(bg(0xAA2563EB, 30));
+                  d.p = params(dp(48), dp(48));
+                  int n = dots.size();
+                  d.p.x = dp(40 + (n % 5) * 55); d.p.y = dp(200 + (n / 5) * 55);
+                  d.v.setOnTouchListener(new View.OnTouchListener() {
+                      float sx, sy; int ox, oy; boolean moved;
+                      public boolean onTouch(View v, MotionEvent e) {
+                          if (e.getAction() == MotionEvent.ACTION_DOWN) {
+                              sx = e.getRawX(); sy = e.getRawY(); ox = d.p.x; oy = d.p.y; moved = false;
+                          } else if (e.getAction() == MotionEvent.ACTION_MOVE) {
+                              float dx = e.getRawX() - sx, dy = e.getRawY() - sy;
+                              if (Math.hypot(dx, dy) > dp(8)) moved = true;
+                              if (moved) { d.p.x = ox + (int) dx; d.p.y = oy + (int) dy; wm.updateViewLayout(v, d.p); }
+                          } else if (e.getAction() == MotionEvent.ACTION_UP && !moved) edit(d);
+                          return true;
+                      }
+                  });
+                  dots.add(d);
+                  wm.addView(d.v, d.p);
+              }
+
+              void removeDot() {
+                  if (running || dots.isEmpty()) return;
+                  closeEditor();
+                  wm.removeView(dots.remove(dots.size() - 1).v);
+              }
+
+              void edit(Dot d) {
+                  closeEditor();
+                  editor = new LinearLayout(this);
+                  editor.setOrientation(LinearLayout.VERTICAL);
+                  editor.setGravity(Gravity.CENTER);
+                  editor.setPadding(dp(12), dp(12), dp(12), dp(12));
+                  editor.setBackground(bg(0xF2222222, 16));
+                  final TextView label = new TextView(this);
+                  label.setTextColor(Color.WHITE); label.setTextSize(20);
+                  editor.addView(label);
+                  final Runnable update = () -> label.setText("Точка " + d.v.getText() + ": " + d.ms / 1000.0 + " с");
+                  update.run();
+                  LinearLayout row = new LinearLayout(this);
+                  String[] names = {"−1", "−0.1", "+0.1", "+1"};
+                  int[] steps = {-1000, -100, 100, 1000};
+                  for (int i = 0; i < 4; i++) {
+                      final int s = steps[i];
+                      button(row, names[i], Color.WHITE, 20, () -> { d.ms = Math.max(100, d.ms + s); update.run(); });
+                  }
+                  editor.addView(row);
+                  button(editor, "OK", Color.GREEN, 22, this::closeEditor);
+                  WindowManager.LayoutParams p = params(-2, -2);
+                  p.gravity = Gravity.CENTER;
+                  wm.addView(editor, p);
+              }
+
+              String layout() {
+                  StringBuilder s = new StringBuilder();
+                  for (Dot d : dots) s.append(d.p.x).append(',').append(d.p.y).append(',').append(d.ms).append(';');
+                  return s.toString();
+              }
+
+              void load(String data) {
+                  if (data.isEmpty()) return;
+                  show(); stop(); closeEditor();
+                  while (!dots.isEmpty()) removeDot();
+                  for (String row : data.split(";")) {
+                      String[] a = row.split(",");
+                      addDot();
+                      Dot d = dots.get(dots.size() - 1);
+                      d.p.x = Integer.parseInt(a[0]);
+                      d.p.y = Integer.parseInt(a[1]);
+                      d.ms = Long.parseLong(a[2]);
+                      wm.updateViewLayout(d.v, d.p);
+                  }
+              }
+
+              void closeEditor() { if (editor != null) wm.removeView(editor); editor = null; }
+
+              void touchable(boolean on) {
+                  for (Dot d : dots) {
+                      if (on) d.p.flags &= ~WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE;
+                      else d.p.flags |= WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE;
+                      wm.updateViewLayout(d.v, d.p);
+                  }
+              }
+
+              void toggle() {
+                  if (running) { stop(); return; }
+                  if (dots.isEmpty()) return;
+                  closeEditor();
+                  running = true;
+                  play.setText("■"); play.setTextColor(Color.RED);
+                  touchable(false);
+                  for (Dot d : dots) d.next = SystemClock.uptimeMillis() + d.ms;
+                  schedule(0);
+              }
+
+              void stop() {
+                  if (!running) return;
+                  running = false;
+                  h.removeCallbacks(tick);
+                  play.setText("▶\uFE0E"); play.setTextColor(Color.GREEN);
+                  touchable(true);
+              }
+
+              void schedule(long wait) { h.removeCallbacks(tick); h.postDelayed(tick, wait); }
+
+              final Runnable tick = () -> {
+                  if (!running) return;
+                  Dot d = dots.get(0);
+                  for (Dot x : dots) if (x.next < d.next) d = x;
+                  long now = SystemClock.uptimeMillis();
+                  if (d.next > now) { schedule(d.next - now); return; }
+                  d.next += d.ms;
+                  if (d.next <= now) d.next = now + d.ms;
+                  int[] at = new int[2];
+                  d.v.getLocationOnScreen(at);
+                  Path path = new Path();
+                  path.moveTo(Math.max(0, at[0] + d.v.getWidth() / 2), Math.max(0, at[1] + d.v.getHeight() / 2));
+                  GestureDescription g = new GestureDescription.Builder()
+                      .addStroke(new GestureDescription.StrokeDescription(path, 0, 20)).build();
+                  boolean ok = dispatchGesture(g, new GestureResultCallback() {
+                      @Override public void onCompleted(GestureDescription x) { schedule(0); }
+                      @Override public void onCancelled(GestureDescription x) { schedule(0); }
+                  }, null);
+                  if (!ok) schedule(50);
+              };
+          }
+          EOF
+      - run: gradle assembleDebug --no-daemon
+      - uses: actions/upload-artifact@v4
+        with:
+          name: AutoClicker-apk
+          path: app/build/outputs/apk/debug/app-debug.apk
